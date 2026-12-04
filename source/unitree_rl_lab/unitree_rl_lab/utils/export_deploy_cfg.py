@@ -1,5 +1,6 @@
 import numpy as np
 import os
+import shutil
 import yaml
 
 import warp as wp
@@ -152,6 +153,7 @@ def export_deploy_cfg(env: ManagerBasedRLEnv, log_dir):
 
         for _ in ["class_type", "asset_name", "debug_vis", "preserve_order", "use_default_offset"]:
             del term_cfg[_]
+        term_cfg.pop("max_delay_ms", None)  # sim-only action delay (tasks/happy DelayedJointPositionAction)
         cfg["actions"][action_name] = term_cfg
 
         if action_term._joint_ids == slice(None):
@@ -185,6 +187,15 @@ def export_deploy_cfg(env: ManagerBasedRLEnv, log_dir):
         for _ in ["func", "modifiers", "noise", "flatten_history_dim"]:
             del term_cfg[_]
         cfg["observations"][obs_name] = term_cfg
+
+    # --- episodic (g1_ctrl State_RLBase): clip list + reference_clips.csv next to deploy.yaml ---
+    if "reference" in env.command_manager.active_terms:
+        ref_term = env.command_manager.get_term("reference")
+        if hasattr(ref_term, "episodic_deploy_cfg"):
+            cfg["commands"] = {}
+            cfg["episodic"] = ref_term.episodic_deploy_cfg()
+            os.makedirs(os.path.join(log_dir, "params"), exist_ok=True)
+            shutil.copyfile(ref_term.cfg.clips_csv, os.path.join(log_dir, "params", "reference_clips.csv"))
 
     # --- save config file ---
     _write_deploy_yaml(cfg, log_dir)

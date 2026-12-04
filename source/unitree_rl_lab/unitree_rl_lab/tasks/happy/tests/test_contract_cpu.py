@@ -1,0 +1,153 @@
+"""CPU check of the Happy task against g1_ctrl's episodic contract, without Isaac Lab.
+
+Stubs the few Isaac Lab / warp names the term imports, drives HappyReferenceCommand with a fake robot, and compares
+its observations every policy step with a Python port of the deploy's C++ (observations.h clip_phase /
+ease_out_phase, State_RLBase.cpp reference_pose), including a cancelled clip. Also checks the action-delay indexing.
+
+    python -I test_contract_cpu.py      # torch, numpy, pyyaml
+"""
+
+import importlib.util
+import os
+import sys
+import types
+
+import numpy as np
+import torch
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HAPPY = os.path.dirname(HERE)
+
+
+# ---- stubs ----
+def _stub(name, **attrs):
+    m = types.ModuleType(name)
+    m.__dict__.update(attrs)
+    sys.modules[name] = m
+    return m
+
+
+class _CommandTerm:
+    def __init__(self, cfg, env):
+        self.cfg, self._env = cfg, env
+        self.num_envs, self.device = env.num_envs, "cpu"
+        self.metrics = {}
+
+
+def _configclass(cls):
+    return cls  # the test builds its cfg as a SimpleNamespace
+
+
+_stub("warp", to_torch=lambda x: x)
+_stub("isaaclab")
+_stub("isaaclab.assets", Articulation=object)
+_stub("isaaclab.managers", CommandTerm=_CommandTerm, CommandTermCfg=object)
+_stub("isaaclab.utils", configclass=_configclass)
+spec = importlib.util.spec_from_file_location("reference", os.path.join(HAPPY, "mdp", "reference.py"))
+ref_mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ref_mod)
+
+DEFAULT = torch.tensor(
+    [-0.1, -0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.3, 0.3, 0.3, -0.2, -0.2,
+     0.25, -0.25, 0.0, 0.0, 0.0, 0.0, 0.97, 0.97, 0.15, -0.15, 0.0, 0.0, 0.0, 0.0]
+)
+
+
+class FakeRobot:
+    def __init__(self, n):
+        self.joint_names = list(ref_mod.POLICY_JOINT_NAMES)
+        self.data = types.SimpleNamespace(
+            default_joint_pos=DEFAULT.repeat(n, 1),
+            joint_pos=DEFAULT.repeat(n, 1) + 0.01 * torch.randn(n, 29),
+            soft_joint_pos_limits=torch.stack([torch.full((n, 29), -3.0), torch.full((n, 29), 3.0)], -1),
+        )
+
+    def write_joint_position_to_sim_index(self, position, env_ids):
+        self.data.joint_pos[env_ids] = position
+
+    def write_joint_velocity_to_sim_index(self, velocity, env_ids):
+        pass
+
+
+class FakeEnv:
+    def __init__(self, n):
+        self.num_envs, self.step_dt = n, 0.02
+        self.scene = {"robot": FakeRobot(n)}
+
+
+# ---- port of the deploy's C++ ----
+def deploy_obs(clip, dur, t, cancel, q, d, ease_in_time=1.0, ease_out_time=1.0, hold=1.0):
+    end = min(cancel, dur) if cancel >= 0 else dur
+    phase = min(min(t, end) / dur, 1.0)
+    eo_phase = float(np.clip((t - end) / max(ease_out_time + hold, 1e-6), 0, 1))
+    last = len(clip) - 1
+    pos = min(min(t, end) * 30.0, float(last))
+    lo = int(pos)
+    hi = min(lo + 1, last)
+    f = pos - lo
+    ease_in = float(np.clip(t / ease_in_time, 0, 1))
+    ease_out = float(np.clip(1.0 - (t - end) / ease_out_time, 0, 1))
+    r = clip[lo] * (1 - f) + clip[hi] * f
+    r = d + ease_in * ease_out * (r - d)
+    return phase, eo_phase, r - q
+
+
+def test_contract():
+    torch.manual_seed(0)
+    n = 4
+    env = FakeEnv(n)
+    cfg = types.SimpleNamespace(
+        asset_name="robot",
+        clips_csv=os.path.join(HAPPY, "clips", "happy_v0", "reference_clips.csv"),
+        clips_yaml=os.path.join(HAPPY, "clips", "happy_v0", "clips.yaml"),
+        idle_clip="happy_idle", idle_prob=0.2, random_phase_prob=0.0, cancel_prob=0.0,
+        extra_hold_range_s=(0.0, 0.0), reset_joint_noise=0.0, require_policy_order=True,
+    )
+    term = ref_mod.HappyReferenceCommand(cfg, env)
+    raw = np.loadtxt(cfg.clips_csv, delimiter=",")
+    clips = [raw[raw[:, 0] == i, 1:] for i in range(term.num_clips)]
+
+    ids = torch.arange(n)
+    term._resample_command(ids)
+    # env 1: a cancelled clip, like the back button at 2.3 s
+    term.clip_id[1] = 7
+    term.end[1] = 2.3
+    term.t[:] = 0.0
+    term.ref_joint_pos = term._reference_ids(ids)
+    cancel = [-1.0, 2.3, -1.0, -1.0]
+    start_clip = term.clip_id.clone()
+    worst = 0.0
+    for step in range(int(25.0 / 0.02)):
+        q = env.scene["robot"].data.joint_pos
+        for e in range(n):
+            if term.clip_id[e] != start_clip[e]:
+                continue  # chained to the next clip; the deploy hands over to Velocity here
+            cid = int(term.clip_id[e])
+            t = float(term.t[e])
+            ph, eo, rp = deploy_obs(clips[cid], len(clips[cid]) / 30.0, t, cancel[e], q[e].numpy(), DEFAULT.numpy())
+            got_rp = (term.ref_joint_pos[e] - q[e]).numpy()
+            worst = max(worst, abs(ph - float(term.clip_phase[e])), abs(eo - float(term.ease_out_phase[e])),
+                        float(np.abs(rp - got_rp).max()))
+        term._update_command()
+    assert worst < 1e-4, f"contract mismatch {worst}"
+    assert int(term.clip_selection.sum()) == n
+    # the cancelled clip ended at 2.3 s + 2 s tail -> it chained long before 25 s
+    assert term.metrics["clips_done"][1] >= 1
+    print(f"contract ok: max |train - deploy| = {worst:.2e} over 25 s, {term.num_clips} clips")
+
+
+def test_delay_index():
+    # back = ceil((k - s) / D) for k > s else 0  -> target posted k substeps ago
+    D = 4
+    for k in range(0, 9):
+        for s in range(D):
+            back = max((k - s + D - 1) // D, 0)
+            posted_at = -back * D  # substep index (relative to this step's start) of the target in force
+            # the target in force must be the newest one posted at or before s - k
+            assert posted_at <= s - k < posted_at + D or (back == 0 and s - k >= 0), (k, s, back)
+    print("delay index ok")
+
+
+if __name__ == "__main__":
+    test_contract()
+    test_delay_index()
