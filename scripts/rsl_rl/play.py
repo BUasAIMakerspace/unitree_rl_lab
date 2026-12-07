@@ -76,7 +76,10 @@ from isaaclab_rl.rsl_rl import (
 )
 from isaaclab_rl.utils.pretrained_checkpoint import get_published_pretrained_checkpoint
 from isaaclab_tasks.utils import get_checkpoint_path
-from isaaclab_tasks.utils.hydra import hydra_task_config
+try:
+    from isaaclab_tasks.utils.hydra import hydra_task_config
+except ImportError:  # Isaac Lab v3.0.0 (SPIKE-A): no hydra_task_config
+    from unitree_rl_lab.utils.compat import hydra_task_config
 
 import unitree_rl_lab.tasks  # noqa: F401
 

@@ -34,7 +34,7 @@ class push_levels(ManagerTermBase):
     def __call__(
         self,
         env: ManagerBasedRLEnv,
-        env_ids: Sequence[int],
+        env_ids: Sequence[int] | slice | None,
         term_name: str,
         start: float,
         end: float,
@@ -42,7 +42,9 @@ class push_levels(ManagerTermBase):
         survive_threshold: float,
         window: int = 20000,
     ) -> torch.Tensor:
-        if env_ids is not None and len(env_ids) > 0:
+        # Isaac Lab 3.0 passes slice(None) for env.reset() of all envs at start: no episode ended, so nothing to count
+        # (T11 run 4 crashed here with "object of type 'slice' has no len()", 7 Dec)
+        if env_ids is not None and not isinstance(env_ids, slice) and len(env_ids) > 0:
             time_outs = env.termination_manager.time_outs[env_ids]
             self.window_resets += len(env_ids)
             self.window_timeouts += int(time_outs.sum().item())

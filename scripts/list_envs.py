@@ -62,6 +62,8 @@ def import_packages():
         package = importlib.import_module(package)
         for _ in _walk_packages(package.__path__, package.__name__ + "."):
             pass
+    # Happy mode registers in its package __init__; not walked, so its mdp (Isaac Lab imports) waits for the app
+    importlib.import_module("happy")
     sys.path.pop(0)
 
 

@@ -106,7 +106,10 @@ from isaaclab.utils.dict import print_dict
 from isaaclab.utils.io import dump_yaml
 from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper, handle_deprecated_rsl_rl_cfg
 from isaaclab_tasks.utils import get_checkpoint_path
-from isaaclab_tasks.utils.hydra import hydra_task_config
+try:
+    from isaaclab_tasks.utils.hydra import hydra_task_config
+except ImportError:  # Isaac Lab v3.0.0 (SPIKE-A): no hydra_task_config
+    from unitree_rl_lab.utils.compat import hydra_task_config
 
 import unitree_rl_lab.tasks  # noqa: F401
 from unitree_rl_lab.utils.export_deploy_cfg import export_deploy_cfg

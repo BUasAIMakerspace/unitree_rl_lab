@@ -161,8 +161,11 @@ class HappyReferenceCommand(CommandTerm):
             t0 = torch.rand(k, device=self.device) * (self.end[env_ids] + self.ease_out_time)
             self.t[env_ids] = torch.where(rp, t0, self.t[env_ids])
 
-    def _resample_command(self, env_ids: Sequence[int]):
+    def _resample_command(self, env_ids: Sequence[int] | slice):
         """Episode reset only (resampling_time_range is effectively infinite): new clip, robot on the reference."""
+        # Isaac Lab 3.0 passes slice(None) for a reset of all envs (env.reset() at start; T11 run 4, 7 Dec)
+        if isinstance(env_ids, slice):
+            env_ids = torch.arange(self.num_envs, device=self.device)[env_ids]
         env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
         if len(env_ids) == 0:
             return
