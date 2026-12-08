@@ -35,7 +35,9 @@ _vel = import_module("unitree_rl_lab.tasks.locomotion.robots.g1.29dof.velocity_e
 RobotSceneCfg = _vel.RobotSceneCfg
 PhysicsCfg = _vel.PhysicsCfg
 
-CLIPS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clips", "happy_v0")
+# Clip set: happy_v0 (in the repo) unless HAPPY_CLIPS_DIR points elsewhere. Happy set v1 is built from BONES-SEED
+# (no redistribution) by clips/build_happy_v1.py into cluster storage and selected with HAPPY_CLIPS_DIR (2026-12-08).
+CLIPS_DIR = os.environ.get("HAPPY_CLIPS_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "clips", "happy_v0")
 
 ARMS = [".*_shoulder_.*_joint", ".*_elbow_joint", ".*_wrist_.*_joint"]
 WAIST = ["waist_.*_joint"]
