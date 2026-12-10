@@ -35,6 +35,8 @@ class DelayedJointPositionAction(JointPositionAction):
         self._delay_k = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
         self._substep = 0
         self._env_idx = torch.arange(self.num_envs, device=self.device)
+        # 0..1, set by curriculums.dr_ramp (the delay grows with training); 1.0 = the full 0..max_delay_ms
+        self.delay_scale = 1.0
 
     def process_actions(self, actions: torch.Tensor):
         super().process_actions(actions)
@@ -56,7 +58,8 @@ class DelayedJointPositionAction(JointPositionAction):
             env_ids = slice(None)
         self._hist[:, env_ids] = self._default_target[env_ids]
         n = self.num_envs if isinstance(env_ids, slice) else len(env_ids)
-        self._delay_k[env_ids] = torch.randint(0, self._max_k + 1, (n,), device=self.device)
+        k = int(round(self._max_k * self.delay_scale))
+        self._delay_k[env_ids] = torch.randint(0, k + 1, (n,), device=self.device)
 
 
 @configclass

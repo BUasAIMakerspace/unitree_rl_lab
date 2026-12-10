@@ -55,3 +55,49 @@ class push_levels(ManagerTermBase):
                 self.window_resets = 0
                 self.window_timeouts = 0
         return torch.tensor(self.level, device=env.device)
+
+
+class dr_ramp(ManagerTermBase):
+    """Disturbances grow from 0 to full with training (variants Happy-*-Ramp, 2026-12-09; Dean's dr_ramp idea, but by
+    step count, not a survival gate: run 1 of Happy v1 never timed out, so push_levels' 80 % gate never opened).
+
+    scale s = min(1, env.common_step_counter / steps_full); every call sets the push velocity range to +-s*push_max,
+    the torso force / torque ranges to +-s*force_max / +-s*torque_max and the action delay to 0..s*max_delay_ms
+    (DelayedJointPositionAction.delay_scale, drawn per episode at reset). Returns s (logged as Curriculum/dr_ramp).
+    """
+
+    def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRLEnv):
+        super().__init__(cfg, env)
+        self.scale = -1.0
+
+    def __call__(
+        self,
+        env: ManagerBasedRLEnv,
+        env_ids: Sequence[int] | slice | None,
+        steps_full: int,
+        push_term: str = "push_robot",
+        push_max: float = 0.5,
+        force_term: str = "torso_force",
+        force_max: float = 20.0,
+        torque_max: float = 2.0,
+        action_name: str = "JointPositionAction",
+        delay_max: float = 1.0,
+    ) -> torch.Tensor:
+        # delay_max: share of the action term's max_delay_ms at s = 1 (Happy-*-Soft: 0.75 = 0..30 ms of 40, 2026-12-10)
+        s = min(1.0, float(env.common_step_counter) / float(max(1, steps_full)))
+        if abs(s - self.scale) >= 0.01 or (s == 1.0 and self.scale != 1.0):
+            self.scale = s
+            names = env.event_manager.active_terms.get("interval", [])
+            if push_term in names:
+                t = env.event_manager.get_term_cfg(push_term)
+                t.params["velocity_range"] = {"x": (-s * push_max, s * push_max), "y": (-s * push_max, s * push_max)}
+                env.event_manager.set_term_cfg(push_term, t)
+            if force_term in names:
+                t = env.event_manager.get_term_cfg(force_term)
+                t.params["force_range"] = (-s * force_max, s * force_max)
+                t.params["torque_range"] = (-s * torque_max, s * torque_max)
+                env.event_manager.set_term_cfg(force_term, t)
+            term = env.action_manager.get_term(action_name)
+            if hasattr(term, "delay_scale"):
+                term.delay_scale = s * delay_max
+        return torch.tensor(s, device=env.device)

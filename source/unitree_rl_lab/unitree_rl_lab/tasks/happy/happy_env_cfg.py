@@ -242,6 +242,7 @@ class CurriculumCfg:
         func=mdp.push_levels,
         params={"term_name": "push_robot", "start": 0.3, "end": 1.0, "step": 0.1, "survive_threshold": 0.8},
     )
+    dr_ramp: CurrTerm | None = None  # the Ramp variants set it (curriculums.dr_ramp) and drop push_levels
 
 
 @configclass
@@ -277,3 +278,104 @@ class HappyPlayEnvCfg(HappyEnvCfg):
         self.scene.num_envs = 16
         self.commands.reference.random_phase_prob = 0.0
         self.commands.reference.cancel_prob = 0.0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Variants for the reward / curriculum sweep (2026-12-09). Happy v1 run 1 (2000 iterations) learned but fell in ~100 %
+# of episodes (5.6 s of 30). Compared with the proven mimic recipe (unitree_rl_lab tasks/mimic dance_102, BeyondMimic
+# style: wide tracking std, few penalties, pushes + friction only) this env tracks joints with tight std (0.1-0.15 rad,
+# almost no gradient far from the reference), carries large stability penalties, penalises every non-foot contact
+# (claps) and has all disturbances on from iteration 0. Each variant changes one thing on top of the previous:
+#   Easy             no disturbances at all (learnability: can it follow the 33 clips standing?)
+#   Loose            rewards in the mimic spirit (below)
+#   Loose-Ramp       + disturbances grow 0 -> full over steps_full env steps (curriculums.dr_ramp)
+#   Loose-Ramp-Legs  + every clip's legs = the default stand (upper-body gestures; feet stay planted)
+
+
+def _no_disturbances(cfg: HappyEnvCfg) -> None:
+    ev = cfg.events
+    ev.physics_material.params["static_friction_range"] = (1.0, 1.0)
+    ev.physics_material.params["dynamic_friction_range"] = (1.0, 1.0)
+    ev.torso_mass = None
+    ev.hand_mass = None
+    ev.torso_com = None
+    ev.actuator_gains = None
+    ev.push_robot = None
+    ev.torso_force = None
+    cfg.actions.JointPositionAction.max_delay_ms = 0.0
+    cfg.curriculum.push_levels = None
+
+
+def _loose_rewards(cfg: HappyEnvCfg) -> None:
+    r = cfg.rewards
+    # tracking: wide enough that a pose 0.3-0.5 rad off still earns reward (mimic: 0.3 m / 0.4 rad on bodies)
+    r.track_arms.params["std"] = 0.5
+    r.track_waist.params["std"] = 0.3
+    r.track_legs.params["std"] = 0.3
+    r.track_legs.weight = 0.5
+    r.track_vel.params["std"] = 4.0
+    r.alive.weight = 1.0
+    # stability penalties: shape, don't dominate (run 1: tracking 0.2 of 2.0 while these summed larger)
+    r.flat_orientation.weight = -1.0
+    r.base_height.weight = -1.0
+    r.base_lin_vel_z.weight = -0.5
+    r.base_lin_vel_xy.weight = -0.1
+    r.feet_off_ground.weight = -0.2
+    r.dof_pos_limits.weight = -10.0  # mimic value
+    r.action_rate.weight = -0.1  # mimic value
+    # contacts: hands and wrists may touch (claps, hand hearts); everything else small as in mimic (-0.1)
+    r.undesired_contacts.weight = -0.1
+    r.undesired_contacts.params["sensor_cfg"] = SceneEntityCfg(
+        "contact_forces", body_names=["(?!.*(ankle|wrist|hand).*).*"]
+    )
+
+
+def _ramp(cfg: HappyEnvCfg, iterations_full: int = 1000, steps_per_iteration: int = 24) -> None:
+    cfg.curriculum.push_levels = None
+    cfg.curriculum.dr_ramp = CurrTerm(
+        func=mdp.dr_ramp,
+        params={"steps_full": iterations_full * steps_per_iteration, "push_max": 0.5, "force_max": 20.0, "torque_max": 2.0},
+    )
+
+
+@configclass
+class HappyEasyEnvCfg(HappyEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _no_disturbances(self)
+
+
+@configclass
+class HappyLooseEnvCfg(HappyEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _loose_rewards(self)
+
+
+@configclass
+class HappyLooseRampEnvCfg(HappyEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _loose_rewards(self)
+        _ramp(self)
+
+
+@configclass
+class HappyLooseRampLegsEnvCfg(HappyEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _loose_rewards(self)
+        _ramp(self)
+        self.commands.reference.fixed_legs = True
+
+
+@configclass
+class HappyLooseRampLegsSoftEnvCfg(HappyLooseRampLegsEnvCfg):
+    """Round 2 (2026-12-10): -Legs with lower disturbance maxima, closer to what George meets on the floor:
+    torso force +-10 N / torque +-1 Nm (was 20 / 2), push 0.4 m/s (was 0.5), action delay 0..30 ms (was 0..40)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.curriculum.dr_ramp.params.update(
+            {"push_max": 0.4, "force_max": 10.0, "torque_max": 1.0, "delay_max": 0.75}
+        )

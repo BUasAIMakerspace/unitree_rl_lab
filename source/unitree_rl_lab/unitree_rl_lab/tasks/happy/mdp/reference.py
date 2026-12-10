@@ -26,6 +26,8 @@ from collections.abc import Sequence
 from dataclasses import MISSING
 from typing import TYPE_CHECKING
 
+import re
+
 import numpy as np
 import torch
 import warp as wp
@@ -111,12 +113,21 @@ class HappyReferenceCommand(CommandTerm):
         self.end = torch.ones(n, device=self.device)
         self.extra_hold = torch.zeros(n, device=self.device)
         self.default_joint_pos = _t(self.robot.data.default_joint_pos)
+        if cfg.fixed_legs:
+            # legs follow the default stand, not the actor's legs (variant Happy-*-Legs, 2026-12-09): the gesture is the
+            # upper body; a deploy of such a policy needs the same legs in its reference_clips.csv (export_deploy_cfg)
+            legs = [k for k, nm in enumerate(names) if re.search(r"_(hip|knee|ankle)_", nm)]
+            self.clips[:, :, legs] = self.default_joint_pos[0, legs]
         self.ref_joint_pos = self.default_joint_pos.clone()
         self.ref_joint_vel = torch.zeros_like(self.ref_joint_pos)
         self._one_hot = torch.zeros(n, self.num_clips, device=self.device)
 
         self.metrics["joint_err"] = torch.zeros(n, device=self.device)
         self.metrics["clips_done"] = torch.zeros(n, device=self.device)
+        # per-clip fall rate (round 2, 2026-12-10): which clips make the robot fall
+        self._clip_starts = torch.zeros(self.num_clips, device=self.device)
+        self._clip_falls = torch.zeros(self.num_clips, device=self.device)
+        self._fall_rate: torch.Tensor | None = None  # last completed window
 
     # ---- contract quantities ----
     @property
@@ -150,6 +161,7 @@ class HappyReferenceCommand(CommandTerm):
     def _start_clips(self, env_ids: torch.Tensor, random_phase: bool):
         k = len(env_ids)
         self.clip_id[env_ids] = torch.multinomial(self.clip_weights, k, replacement=True)
+        self._clip_starts.index_add_(0, self.clip_id[env_ids], torch.ones(k, device=self.device))
         dur = self.durations[self.clip_id[env_ids]]
         cancel = torch.rand(k, device=self.device) < self.cfg.cancel_prob
         cancel_t = 1.0 + torch.rand(k, device=self.device) * torch.clamp(dur - 1.0, min=0.0)
@@ -160,6 +172,33 @@ class HappyReferenceCommand(CommandTerm):
             rp = torch.rand(k, device=self.device) < self.cfg.random_phase_prob
             t0 = torch.rand(k, device=self.device) * (self.end[env_ids] + self.ease_out_time)
             self.t[env_ids] = torch.where(rp, t0, self.t[env_ids])
+
+    def reset(self, env_ids: Sequence[int] | slice | None = None) -> dict[str, torch.Tensor]:
+        """CommandTerm.reset + the per-clip fall rate, logged as Metrics/<term>/fall/<clip name>.
+
+        A fall = an episode that ended terminated (not timed out) while that clip was playing. Rate = falls / starts of
+        the clip over a window of clip_fall_window starts (all clips); before the first window ends, the running rate.
+        The falls are counted before super().reset(), which resamples clip_id.
+        """
+        if self.cfg.clip_fall_window <= 0:
+            return super().reset(env_ids)
+        tm = getattr(self._env, "termination_manager", None)
+        ids = torch.arange(self.num_envs, device=self.device)
+        if env_ids is not None:
+            ids = ids[env_ids] if isinstance(env_ids, slice) else torch.as_tensor(env_ids, device=self.device).long()
+        if tm is not None and len(ids) > 0:
+            self._clip_falls.index_add_(0, self.clip_id[ids], tm.terminated[ids].float())
+            if self._clip_starts.sum() >= self.cfg.clip_fall_window:
+                self._fall_rate = self._clip_falls / torch.clamp(self._clip_starts, min=1.0)
+                self._clip_starts.zero_()
+                self._clip_falls.zero_()
+        extras = super().reset(env_ids)
+        rate = self._fall_rate
+        if rate is None:
+            rate = self._clip_falls / torch.clamp(self._clip_starts, min=1.0)
+        for i, name in enumerate(self.clip_names):
+            extras[f"fall/{name}"] = rate[i]
+        return extras
 
     def _resample_command(self, env_ids: Sequence[int] | slice):
         """Episode reset only (resampling_time_range is effectively infinite): new clip, robot on the reference."""
@@ -242,6 +281,9 @@ class HappyReferenceCommandCfg(CommandTermCfg):
     extra_hold_range_s: tuple[float, float] = (0.0, 2.0)
     """Standing on the default pose after the deploy's hold, before the next clip (the Velocity policy's turn)."""
     reset_joint_noise: float = 0.05
+    fixed_legs: bool = False  # legs of every clip = the default stand (see HappyReferenceCommand.__init__)
+    clip_fall_window: int = 25000
+    """Clip starts per window of the per-clip fall rate (HappyReferenceCommand.reset); 0 = off."""
     require_policy_order: bool = True
 
 

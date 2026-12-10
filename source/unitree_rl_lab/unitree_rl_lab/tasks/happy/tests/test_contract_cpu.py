@@ -33,6 +33,10 @@ class _CommandTerm:
         self.num_envs, self.device = env.num_envs, "cpu"
         self.metrics = {}
 
+    def reset(self, env_ids=None):  # Isaac Lab's: log metrics, then resample
+        self._resample_command(slice(None) if env_ids is None else env_ids)
+        return {}
+
 
 def _configclass(cls):
     return cls  # the test builds its cfg as a SimpleNamespace
@@ -101,7 +105,8 @@ def test_contract():
         clips_csv=os.path.join(HAPPY, "clips", "happy_v0", "reference_clips.csv"),
         clips_yaml=os.path.join(HAPPY, "clips", "happy_v0", "clips.yaml"),
         idle_clip="happy_idle", idle_prob=0.2, random_phase_prob=0.0, cancel_prob=0.0,
-        extra_hold_range_s=(0.0, 0.0), reset_joint_noise=0.0, require_policy_order=True,
+        extra_hold_range_s=(0.0, 0.0), reset_joint_noise=0.0, require_policy_order=True, fixed_legs=False,
+        clip_fall_window=0,
     )
     term = ref_mod.HappyReferenceCommand(cfg, env)
     raw = np.loadtxt(cfg.clips_csv, delimiter=",")
@@ -148,6 +153,36 @@ def test_delay_index():
     print("delay index ok")
 
 
+def test_clip_falls():
+    # falls are counted on the clip that was playing (before reset resamples), per start of that clip
+    torch.manual_seed(0)
+    n = 8
+    env = FakeEnv(n)
+    cfg = types.SimpleNamespace(
+        asset_name="robot",
+        clips_csv=os.path.join(HAPPY, "clips", "happy_v0", "reference_clips.csv"),
+        clips_yaml=os.path.join(HAPPY, "clips", "happy_v0", "clips.yaml"),
+        idle_clip="happy_idle", idle_prob=0.2, random_phase_prob=0.0, cancel_prob=0.0,
+        extra_hold_range_s=(0.0, 0.0), reset_joint_noise=0.0, require_policy_order=True, fixed_legs=False,
+        clip_fall_window=10**9,
+    )
+    term = ref_mod.HappyReferenceCommand(cfg, env)
+    term._resample_command(torch.arange(n))
+    term.clip_id[:] = 2
+    term._clip_starts.zero_()
+    term._clip_starts[2] = 4.0
+    env.termination_manager = types.SimpleNamespace(terminated=torch.tensor([1, 0, 1, 0, 0, 0, 0, 0], dtype=torch.bool))
+    ids = torch.tensor([0, 1, 2])
+    out = term.reset(ids)
+    name = term.clip_names[2]
+    # 2 falls of clip 2 (envs 0, 2; env 1 timed out); starts = 4 + the 3 new starts that landed on clip 2
+    starts2 = float(term._clip_starts[2])
+    assert abs(float(out[f"fall/{name}"]) - 2.0 / starts2) < 1e-6, (out[f"fall/{name}"], starts2)
+    assert len([k for k in out if k.startswith("fall/")]) == term.num_clips
+    print("clip falls ok")
+
+
 if __name__ == "__main__":
     test_contract()
     test_delay_index()
+    test_clip_falls()
