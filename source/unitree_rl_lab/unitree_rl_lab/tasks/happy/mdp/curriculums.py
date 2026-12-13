@@ -82,22 +82,34 @@ class dr_ramp(ManagerTermBase):
         torque_max: float = 2.0,
         action_name: str = "JointPositionAction",
         delay_max: float = 1.0,
+        push_start: float = 0.0,
+        force_start: float = 0.0,
+        torque_start: float = 0.0,
+        delay_start: float = 0.0,
     ) -> torch.Tensor:
         # delay_max: share of the action term's max_delay_ms at s = 1 (Happy-*-Soft: 0.75 = 0..30 ms of 40, 2026-12-10)
+        # *_start: the value at s = 0 (round 3 warm-starts from 2B, so its ramp begins at 2B's levels, 2026-12-12).
+        # A push term with a speed_max param (events.push_in_heading_frame) gets the speed, others a velocity_range box.
         s = min(1.0, float(env.common_step_counter) / float(max(1, steps_full)))
         if abs(s - self.scale) >= 0.01 or (s == 1.0 and self.scale != 1.0):
             self.scale = s
+            push = push_start + s * (push_max - push_start)
+            force = force_start + s * (force_max - force_start)
+            torque = torque_start + s * (torque_max - torque_start)
             names = env.event_manager.active_terms.get("interval", [])
             if push_term in names:
                 t = env.event_manager.get_term_cfg(push_term)
-                t.params["velocity_range"] = {"x": (-s * push_max, s * push_max), "y": (-s * push_max, s * push_max)}
+                if "speed_max" in t.params:
+                    t.params["speed_max"] = push
+                else:
+                    t.params["velocity_range"] = {"x": (-push, push), "y": (-push, push)}
                 env.event_manager.set_term_cfg(push_term, t)
             if force_term in names:
                 t = env.event_manager.get_term_cfg(force_term)
-                t.params["force_range"] = (-s * force_max, s * force_max)
-                t.params["torque_range"] = (-s * torque_max, s * torque_max)
+                t.params["force_range"] = (-force, force)
+                t.params["torque_range"] = (-torque, torque)
                 env.event_manager.set_term_cfg(force_term, t)
             term = env.action_manager.get_term(action_name)
             if hasattr(term, "delay_scale"):
-                term.delay_scale = s * delay_max
+                term.delay_scale = delay_start + s * (delay_max - delay_start)
         return torch.tensor(s, device=env.device)

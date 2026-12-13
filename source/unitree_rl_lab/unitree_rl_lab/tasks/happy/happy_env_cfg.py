@@ -379,3 +379,100 @@ class HappyLooseRampLegsSoftEnvCfg(HappyLooseRampLegsEnvCfg):
         self.curriculum.dr_ramp.params.update(
             {"push_max": 0.4, "force_max": 10.0, "torque_max": 1.0, "delay_max": 0.75}
         )
+
+
+@configclass
+class HappyLooseRampLegsCatchEnvCfg(HappyLooseRampLegsEnvCfg):
+    """Round 3 (2026-12-12), warm-started from 2B (-Soft, model_7998). The MuJoCo acceptance test found 2B falls from
+    every forward push (even 0.5 m/s) and tracks at ~0.1 rad RMS against the 0.05 limit; Jason's episodic policy
+    survives 1.0 m/s from all sides with catch steps. Changes on top of -Legs:
+      - pushes in the heading frame (events.push_in_heading_frame), 30 % aimed within +-0.5 rad of straight ahead,
+        speed U(0.3, 1) x max; the max ramps 0.4 -> 1.1 m/s over 1500 iterations, from 2B's level
+      - action delay ramps 0..30 -> 0..40 ms (the MuJoCo test runs at 40 ms); torso force stays at 2B's 10 N / 1 Nm
+      - catch steps: feet_off_ground, feet_drift, base_lin_vel_xy and leg tracking pause for 2 s after a push
+      - tighter gesture tracking: arms std 0.5 -> 0.3 and weight 2 -> 3, waist std 0.3 -> 0.2
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.events.push_robot = EventTerm(
+            func=mdp.push_in_heading_frame,
+            mode="interval",
+            interval_range_s=(3.0, 8.0),
+            params={"speed_max": 0.4, "min_share": 0.3, "forward_share": 0.3, "forward_cone": 0.5},
+        )
+        self.curriculum.dr_ramp.params.update(
+            {
+                "steps_full": 1500 * 24,
+                "push_start": 0.4, "push_max": 1.1,
+                "force_start": 10.0, "force_max": 10.0,
+                "torque_start": 1.0, "torque_max": 1.0,
+                "delay_start": 0.75, "delay_max": 1.0,
+            }
+        )
+        r = self.rewards
+        w = 2.0  # recovery window after a push, s
+        r.feet_off_ground.func = mdp.feet_off_ground_unless_recovering
+        r.feet_off_ground.params["window_s"] = w
+        r.feet_drift.func = mdp.feet_drift_xy_unless_recovering
+        r.feet_drift.params["window_s"] = w
+        r.base_lin_vel_xy.func = mdp.base_lin_vel_xy_l2_unless_recovering
+        r.base_lin_vel_xy.params["window_s"] = w
+        r.track_legs.func = mdp.track_joint_pos_exp_unless_recovering
+        r.track_legs.params["window_s"] = w
+        r.track_arms.params["std"] = 0.3
+        r.track_arms.weight = 3.0
+        r.track_waist.params["std"] = 0.2
+
+
+@configclass
+class HappyLooseRampLegsCatchSideEnvCfg(HappyLooseRampLegsCatchEnvCfg):
+    """Round 4 (2026-12-13), warm-started from round 3 (-Catch, model_10997). Round 3 survived front and back pushes
+    but fell from 0.8-1.0 m/s side pushes at 40 ms: it held hip-roll torque at the 70 Nm budget and caught itself on one
+    knee (median 117 Nm, often the 139 Nm limit), where Jason's episodic policy steps sideways on hip roll (72-88 Nm,
+    the 88 Nm limit) with the knees at 28-55 Nm. Round 3 also had only ~1500 iterations at full disturbance, and
+    strong side pushes were ~7 % of all pushes. Changes on top of -Catch:
+      - disturbances at full strength from the start (push max 1.1 m/s, delay 0..40 ms, torso 10 N / 1 Nm)
+      - push directions 20 % forward, 40 % sides (+-0.5 rad around left / right), 40 % uniform; speed U(0.5, 1) x max
+      - hip-roll torque budget 70 -> 80 Nm; knee torque penalty weight -2e-3 -> -1e-2 (budget stays 100 Nm)
+      - arm tracking std 0.3 -> 0.2
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.events.push_robot.params.update(
+            {"speed_max": 1.1, "min_share": 0.5, "forward_share": 0.2, "side_share": 0.4, "side_cone": 0.5}
+        )
+        self.curriculum.dr_ramp.params.update({"push_start": 1.1, "delay_start": 1.0})
+        self.rewards.hip_roll_torque.params["budget_nm"] = 80.0
+        self.rewards.knee_torque.weight = -1.0e-2
+        self.rewards.track_arms.params["std"] = 0.2
+
+
+@configclass
+class HappyLooseRampLegsCatchSideCalmEnvCfg(HappyLooseRampLegsCatchSideEnvCfg):
+    """Round 5 (2026-12-13), warm-started from round 4 (-Catch-Side, model_14996). Round 4 passed the MuJoCo push test
+    (395 of 396 at 40 ms) but failed idle: both hip rolls held 32-39 Nm standing still (limit 30 Nm, leg tau^2 4x round
+    3), and the 10 min clip chain reached 113 Nm on a knee (round 3: 29 Nm). Its flat 80 Nm hip-roll and 100 Nm knee
+    budgets cost nothing below them, even with no push. Gestures passed 13-23 of 32 (worst RMS 0.074-0.096 vs 0.05).
+    Changes on top of -Catch-Side (disturbances unchanged, full strength):
+      - hip-roll budget 30 Nm normally, 80 Nm for 2 s after a push; knee budget 50 Nm normally, 100 Nm after a push
+      - leg tau^2 cost -1e-4, off for 2 s after a push
+      - arm tracking std 0.2 -> 0.15, weight 3 -> 4
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        r = self.rewards
+        w = r.feet_drift.params["window_s"]
+        r.hip_roll_torque.func = mdp.torque_over_budget_unless_recovering
+        r.hip_roll_torque.params.update({"budget_nm": 30.0, "budget_recovering_nm": 80.0, "window_s": w})
+        r.knee_torque.func = mdp.torque_over_budget_unless_recovering
+        r.knee_torque.params.update({"budget_nm": 50.0, "budget_recovering_nm": 100.0, "window_s": w})
+        r.leg_torque = RewTerm(
+            func=mdp.joint_torque_l2_unless_recovering,
+            weight=-1.0e-4,
+            params={"window_s": w, "asset_cfg": SceneEntityCfg("robot", joint_names=LEGS)},
+        )
+        r.track_arms.params["std"] = 0.15
+        r.track_arms.weight = 4.0

@@ -16,7 +16,10 @@ gym.register(
 # Reward / curriculum sweep variants (happy_env_cfg.py, 2026-12-09); same agent, same play config
 for _suffix, _cfg in (("Easy", "HappyEasyEnvCfg"), ("Loose", "HappyLooseEnvCfg"), ("Loose-Ramp", "HappyLooseRampEnvCfg"),
                       ("Loose-Ramp-Legs", "HappyLooseRampLegsEnvCfg"),
-                      ("Loose-Ramp-Legs-Soft", "HappyLooseRampLegsSoftEnvCfg")):
+                      ("Loose-Ramp-Legs-Soft", "HappyLooseRampLegsSoftEnvCfg"),
+                      ("Loose-Ramp-Legs-Catch", "HappyLooseRampLegsCatchEnvCfg"),
+                      ("Loose-Ramp-Legs-Catch-Side", "HappyLooseRampLegsCatchSideEnvCfg"),
+                      ("Loose-Ramp-Legs-Catch-Side-Calm", "HappyLooseRampLegsCatchSideCalmEnvCfg")):
     gym.register(
         id=f"Unitree-G1-29dof-Happy-{_suffix}",
         entry_point="isaaclab.envs:ManagerBasedRLEnv",

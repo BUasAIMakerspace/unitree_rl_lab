@@ -214,8 +214,45 @@ def test_deploy_clips_fixed_legs():
     print("deploy clips ok")
 
 
+def test_push_and_recovery():
+    # round 3: pushes in the heading frame (speed range, forward share) and the recovery window after a push
+    spec = importlib.util.spec_from_file_location("events", os.path.join(HAPPY, "mdp", "events.py"))
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    g = torch.Generator().manual_seed(0)
+    n = 200000
+    heading = (torch.rand(n, generator=g) * 2 - 1) * np.pi
+    v = ev.sample_push_xy(heading, 1.0, min_share=0.3, forward_share=0.3, forward_cone=0.5, generator=g)
+    speed = v.norm(dim=1)
+    assert speed.min() >= 0.3 - 1e-5 and speed.max() <= 1.0 + 1e-5, (speed.min(), speed.max())
+    rel = torch.atan2(v[:, 1], v[:, 0]) - heading
+    rel = torch.atan2(torch.sin(rel), torch.cos(rel))  # wrap to (-pi, pi]
+    fwd = (rel.abs() <= 0.5).float().mean().item()
+    expect = 0.3 + 0.7 * 0.5 / np.pi  # forward share + the uniform part that lands in the cone
+    assert abs(fwd - expect) < 0.01, (fwd, expect)
+    back = (rel.abs() >= np.pi - 0.5).float().mean().item()
+    assert abs(back - 0.7 * 0.5 / np.pi) < 0.01, back
+    # round 4: 20 % forward, 40 % sides (+-0.5 rad around +-pi/2), 40 % uniform; speed U(0.5, 1)
+    v = ev.sample_push_xy(heading, 1.1, min_share=0.5, forward_share=0.2, forward_cone=0.5, generator=g,
+                          side_share=0.4, side_cone=0.5)
+    speed = v.norm(dim=1)
+    assert speed.min() >= 0.55 - 1e-5 and speed.max() <= 1.1 + 1e-5, (speed.min(), speed.max())
+    rel = torch.atan2(v[:, 1], v[:, 0]) - heading
+    rel = torch.atan2(torch.sin(rel), torch.cos(rel))
+    unif = 0.4 * 0.5 / np.pi  # the uniform part inside one 1-rad cone
+    for centre, share in ((0.0, 0.2), (np.pi / 2, 0.2), (-np.pi / 2, 0.2), (np.pi, 0.0)):
+        d = torch.atan2(torch.sin(rel - centre), torch.cos(rel - centre)).abs()
+        got = (d <= 0.5).float().mean().item()
+        assert abs(got - (share + unif)) < 0.01, (centre, got, share + unif)
+    push = torch.tensor([ev._NEVER, 100, 50])
+    m = ev.recovering(150, push, 100)
+    assert m.tolist() == [False, True, False], m
+    print("push + recovery ok")
+
+
 if __name__ == "__main__":
     test_contract()
     test_delay_index()
     test_clip_falls()
     test_deploy_clips_fixed_legs()
+    test_push_and_recovery()
