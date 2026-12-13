@@ -8,7 +8,7 @@ import warp as wp
 from isaaclab.assets import Articulation
 from isaaclab.envs import ManagerBasedRLEnv
 from isaaclab.utils import class_to_dict
-from isaaclab.utils.string import resolve_matching_names
+from isaaclab.utils.string import resolve_matching_names, resolve_matching_names_values
 
 
 def format_value(x):
@@ -33,6 +33,27 @@ def _write_deploy_yaml(cfg: dict, log_dir: str):
         yaml.dump(cfg, f, default_flow_style=None, sort_keys=False)
 
 
+def _nominal_gains(env, asset):
+    """Per articulation joint: stiffness and damping as the robot's actuator config sets them (before any DR).
+    A joint whose actuator gives no value keeps asset.data's default (the USD drive)."""
+    names = list(asset.data.joint_names)
+    kp = wp.to_torch(asset.data.default_joint_stiffness)[0].detach().cpu().numpy().copy()
+    kd = wp.to_torch(asset.data.default_joint_damping)[0].detach().cpu().numpy().copy()
+    for act in env.cfg.scene.robot.actuators.values():
+        ids, _ = resolve_matching_names(act.joint_names_expr, names)
+        for value, out in ((act.stiffness, kp), (act.damping, kd)):
+            if value is None:
+                continue
+            if isinstance(value, dict):
+                vids, _, vals = resolve_matching_names_values(value, names)
+                for i, v in zip(vids, vals):
+                    if i in ids:
+                        out[i] = v
+            else:
+                out[ids] = float(value)
+    return kp.tolist(), kd.tolist()
+
+
 def _collect_common_cfg(env):
     asset: Articulation = env.scene["robot"]
     joint_sdk_names = env.cfg.scene.robot.joint_sdk_names
@@ -41,11 +62,15 @@ def _collect_common_cfg(env):
     cfg = {}  # noqa: SIM904
     cfg["joint_ids_map"] = joint_ids_map
     cfg["step_dt"] = env.cfg.sim.dt * env.cfg.decimation
+    # Nominal gains from the actuator config, not asset.data.default_joint_stiffness/damping: a reset event like
+    # randomize_actuator_gains (the Happy task, +-10 %) has already scaled env 0's values when this runs, and g1_ctrl
+    # would send those to George (found by the MuJoCo check, 11 Dec 2026: Kp 102/90.2 left/right hip pitch).
+    kp_nom, kd_nom = _nominal_gains(env, asset)
     stiffness = np.zeros(len(joint_sdk_names))
-    stiffness[joint_ids_map] = wp.to_torch(asset.data.default_joint_stiffness)[0].detach().cpu().numpy().tolist()
+    stiffness[joint_ids_map] = kp_nom
     cfg["stiffness"] = stiffness.tolist()
     damping = np.zeros(len(joint_sdk_names))
-    damping[joint_ids_map] = wp.to_torch(asset.data.default_joint_damping)[0].detach().cpu().numpy().tolist()
+    damping[joint_ids_map] = kd_nom
     cfg["damping"] = damping.tolist()
     cfg["default_joint_pos"] = wp.to_torch(asset.data.default_joint_pos)[0].detach().cpu().numpy().tolist()
     return cfg, asset
@@ -195,7 +220,11 @@ def export_deploy_cfg(env: ManagerBasedRLEnv, log_dir):
             cfg["commands"] = {}
             cfg["episodic"] = ref_term.episodic_deploy_cfg()
             os.makedirs(os.path.join(log_dir, "params"), exist_ok=True)
-            shutil.copyfile(ref_term.cfg.clips_csv, os.path.join(log_dir, "params", "reference_clips.csv"))
+            dst = os.path.join(log_dir, "params", "reference_clips.csv")
+            if hasattr(ref_term, "write_deploy_clips"):
+                ref_term.write_deploy_clips(dst)  # with fixed_legs: the legs as trained (default stand)
+            else:
+                shutil.copyfile(ref_term.cfg.clips_csv, dst)
 
     # --- save config file ---
     _write_deploy_yaml(cfg, log_dir)

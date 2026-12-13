@@ -182,7 +182,40 @@ def test_clip_falls():
     print("clip falls ok")
 
 
+def test_deploy_clips_fixed_legs():
+    # the exported reference_clips.csv carries the legs the policy was trained on: default stand with fixed_legs
+    import tempfile
+    env = FakeEnv(2)
+    for fixed in (False, True):
+        cfg = types.SimpleNamespace(
+            asset_name="robot",
+            clips_csv=os.path.join(HAPPY, "clips", "happy_v0", "reference_clips.csv"),
+            clips_yaml=os.path.join(HAPPY, "clips", "happy_v0", "clips.yaml"),
+            idle_clip="happy_idle", idle_prob=0.2, random_phase_prob=0.0, cancel_prob=0.0,
+            extra_hold_range_s=(0.0, 0.0), reset_joint_noise=0.0, require_policy_order=True, fixed_legs=fixed,
+            clip_fall_window=0,
+        )
+        term = ref_mod.HappyReferenceCommand(cfg, env)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "reference_clips.csv")
+            term.write_deploy_clips(out)
+            got = np.loadtxt(out, delimiter=",", ndmin=2)
+        raw = np.loadtxt(cfg.clips_csv, delimiter=",", ndmin=2)
+        assert got.shape == raw.shape
+        legs = [k for k, nm in enumerate(ref_mod.POLICY_JOINT_NAMES) if any(s in nm for s in ("_hip_", "_knee_", "_ankle_"))]
+        arms = [k for k in range(29) if k not in legs]
+        assert np.allclose(got[:, [0] + [1 + k for k in arms]], raw[:, [0] + [1 + k for k in arms]], atol=1e-6)
+        d = term.default_joint_pos[0].numpy()
+        if fixed:
+            assert np.allclose(got[:, [1 + k for k in legs]], d[legs], atol=1e-6)
+        else:
+            assert np.allclose(got, raw, atol=1e-6)
+        assert term.episodic_deploy_cfg()["fixed_legs"] is fixed
+    print("deploy clips ok")
+
+
 if __name__ == "__main__":
     test_contract()
     test_delay_index()
     test_clip_falls()
+    test_deploy_clips_fixed_legs()

@@ -260,7 +260,21 @@ class HappyReferenceCommand(CommandTerm):
             "ease_in_time": self.ease_in_time,
             "ease_out_time": self.ease_out_time,
             "hold_time": self.hold_time,
+            "fixed_legs": bool(self.cfg.fixed_legs),  # informational; g1_ctrl reads only the keys above
         }
+
+    def write_deploy_clips(self, path: str):
+        """reference_clips.csv for g1_ctrl as the policy was trained on it: with fixed_legs, every leg column = the
+        default stand (the deploy reads the file as is, so a plain copy would show the policy the clip's own legs).
+        Policy order = articulation order here (require_policy_order)."""
+        raw = np.loadtxt(self.cfg.clips_csv, delimiter=",", ndmin=2)
+        if self.cfg.fixed_legs:
+            d = self.default_joint_pos[0].detach().cpu().numpy()
+            names = list(self.robot.joint_names)
+            for k, nm in enumerate(POLICY_JOINT_NAMES):
+                if re.search(r"_(hip|knee|ankle)_", nm):
+                    raw[:, 1 + k] = d[names.index(nm)]
+        np.savetxt(path, raw, delimiter=",", fmt="%.6f")
 
 
 @configclass
