@@ -108,7 +108,8 @@ struct WalkRef
     bool has_moved = false;
     std::vector<float> cmd = {0.0f, 0.0f, 0.0f};
     std::vector<float> pose;
-}
+};
+
 static WalkRef walk_ref;
 static const int MODE_LUT[3][2] = {{1, 2}, {3, 4}, {5, 6}};
 
@@ -128,15 +129,17 @@ void walk_reset()
 
 static void walk_update(isaaclab::ManagerBasedRLEnv* env)
 {
-    auto & w = walk_ref
+    auto & w = walk_ref;
     const long step = env->episode_length;
     // Stop if we reach the final step.
-    if(step == w.last_step):
+    if(step == w.last_step)
+    {
         return;
+    }
     w.last_step = step;
 
     const float step_dt = env->step_dt;
-    const auto raw = current_command()
+    const auto raw = current_command();
     const float norm = std::sqrt(
         raw[0]*raw[0] + raw[1]*raw[1] + raw[2]*raw[2]
     );
@@ -152,7 +155,7 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
             ax = i;
         }
     }
-    const float dom = raw[ax]
+    const float dom = raw[ax];
     w.cmd = {
         0.0f,
         0.0f,
@@ -164,7 +167,7 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
     w.has_moved = w.has_moved || !still;
     int mode = MODE_LUT[ax][dom < 0.0f ? 1 : 0];
     int clip = w.mode_clip[mode];
-    bool animate = std::fabs(dom) > w.min_cmd[axis] && !standing && clip >= 0;
+    bool animate = std::fabs(dom) > w.min_cmd[ax] && !standing && clip >= 0;
 
     // Hold clip for a wind-down.
     if(animate)
@@ -172,6 +175,22 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
         w.stopping = false;
     }
     else if(w.mode != 0 && !w.stopping)
+    {
+        w.stopping = true;
+        w.stop_t = 0.0f;
+    }
+    if(w.stopping)
+    {
+        w.stop_t += step_dt;
+        float a = std::fmod(w.phase - w.stop_phases[w.last_clip] + 0.5f, 1.0f);
+        if(a < 0.0f) a += 1.0f;
+        const float d = a - 0.5f;
+        if(std::fabs(d) < 0.03f || w.stop_t > 2.0f)
+        {
+            w.stopping = false;
+        }
+    }
+    if(w.stopping)
     {
         mode = w.mode;
         clip = w.last_clip;
@@ -206,7 +225,7 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
             1.5f
         );
     }
-    w.accum += dt / w.durs[clip] * ratio;
+    w.accum += step_dt / w.durs[clip] * ratio;
     w.phase = std::fmod(w.accum, 1.0f);
     const auto & c = w.clips[clip];
     w.pose = c[(int)(w.phase * (c.size() - 1))];
@@ -218,26 +237,26 @@ namespace isaaclab
 REGISTER_OBSERVATION(walking_velocity_commands)
 {
     walk_update(env);
-    return g_walk.cmd;
+    return walk_ref.cmd;
 }
 
 REGISTER_OBSERVATION(motion_mode)
 {
     walk_update(env);
     std::vector<float> out(7, 0.0f);
-    out[g_walk.mode] = 1.0f;
+    out[walk_ref.mode] = 1.0f;
     return out;
 }
 
 REGISTER_OBSERVATION(walking_gait_phase)
 {
     walk_update(env);
-    const float period = g_walk.gait_period;
+    const float period = walk_ref.gait_period;
     float p = std::fmod(env->episode_length * env->step_dt, period) / period;
-    if(g_walk.mode != 0) p = g_walk.phase;
-    const bool still = g_walk.still_steps > 0;
-    const bool gate = g_walk.still_steps >= 50 || !g_walk.has_moved;
-    if(still && gate && !g_walk.stopping) return {0.0f, 0.0f};
+    if(walk_ref.mode != 0) p = walk_ref.phase;
+    const bool still = walk_ref.still_steps > 0;
+    const bool gate = walk_ref.still_steps >= 50 || !walk_ref.has_moved;
+    if(still && gate && !walk_ref.stopping) return {0.0f, 0.0f};
     return 
     {
         std::sin(2.0f * M_PI * p),
@@ -255,12 +274,12 @@ REGISTER_OBSERVATION(keyboard_velocity_commands)
 REGISTER_OBSERVATION(reference_pose)
 {
     // Load animated walking.
-    if(g_walk.loaded)
+    if(walk_ref.loaded)
     {
         walk_update(env);
         const auto & q = env->robot->data.joint_pos;
         std::vector<float> out(q.size());
-        for(size_t j = 0; j < out.size(); ++j) out[j] = g_walk.pose[j] - q[j];
+        for(size_t j = 0; j < out.size(); ++j) out[j] = walk_ref.pose[j] - q[j];
         return out;
     }
     // Ensure data exist when being read.
@@ -327,7 +346,7 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
     );
     if(env->cfg["walking_clips"].IsDefined())
     {
-        auto & w = g_walk;
+        auto & w = walk_ref;
         const auto y = env->cfg["walking_clips"];
         w.mode_clip = y["mode_clip"].as<std::vector<int>>();
         w.durs = y["clip_durations"].as<std::vector<float>>();
