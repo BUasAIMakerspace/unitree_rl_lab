@@ -130,6 +130,14 @@ void walk_reset()
 static void walk_update(isaaclab::ManagerBasedRLEnv* env)
 {
     auto & w = walk_ref;
+    if(!w.loaded)
+        {
+            const auto & d0 = env->robot->data.default_joint_pos;
+            w.pose.assign(d0.data(), d0.data() + d0.size());
+            w.cmd = {0.0f, 0.0f, 0.0f};
+            w.mode = 0;
+            return;
+        }
     const long step = env->episode_length;
     // Stop if we reach the final step.
     if(step == w.last_step)
