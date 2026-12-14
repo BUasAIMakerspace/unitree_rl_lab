@@ -265,10 +265,12 @@ class Sim:
         clip, end = self._next(plan, rng, clip_k)
         clip_start_step = 0
         t = 0.0
-        fell, fall_t = False, None
+        fell, fall_t, fall_clip = False, None, None
         tau_max = np.zeros(29)
         tau2 = 0.0
         over_limit_steps = 0
+        over_n = np.zeros(29, dtype=np.int64)  # steps with this joint's target past its limit
+        over_rad = np.zeros(29)  # largest excess past the limit, rad
         clip_err = {}  # clip k -> [sum sq err per joint, n, ref samples]
         pushed = False
         for step in range(steps_total):
@@ -298,8 +300,11 @@ class Sim:
             tgt = raw.astype(np.float64) * c.act_scale + c.act_offset
             if c.act_clip is not None:
                 tgt = np.clip(tgt, c.act_clip[:, 0], c.act_clip[:, 1])
-            if np.any(tgt < self.lo) or np.any(tgt > self.hi):
+            excess = np.maximum(self.lo - tgt, tgt - self.hi)
+            if np.any(excess > 0):
                 over_limit_steps += 1
+                over_n += excess > 0
+                over_rad = np.maximum(over_rad, excess)
             pending.append((sub + delay_sub, tgt))
             ref = self.reference(clip, t, end)
             if push and not pushed and clip_k == push[3] and t >= push[0]:
@@ -326,6 +331,7 @@ class Sim:
             tilt = math.acos(max(-1.0, min(1.0, -g[2])))
             if d.qpos[2] < FALL_HEIGHT or tilt > FALL_TILT or not np.all(np.isfinite(d.qpos)):
                 fell, fall_t = True, (step + 1) * c.step_dt
+                fall_clip = c.clip_names[clip]
                 break
             t += c.step_dt
 
@@ -346,6 +352,9 @@ class Sim:
             "tau_knee_max": float(tau_max[self.knee].max()), "tau_leg_max": float(tau_max[self.legs].max()),
             "tau_max": {c.policy_names[i]: float(tau_max[i]) for i in range(29)},
             "tau2_per_s": tau2 / max(sim_s, 1e-6), "over_limit_steps": over_limit_steps,
+            "over_limit_joints": {c.policy_names[i]: {"steps": int(over_n[i]), "max_rad": float(over_rad[i])}
+                                  for i in np.flatnonzero(over_n)},
+            "fall_clip": fall_clip,
             "track": list(track.values()), "clips_played": clip_k + 1,
         }
 
@@ -370,7 +379,7 @@ class Sim:
 
 # ---- scenarios ----
 def build_specs(c: Contract, scenarios: list[str], delays: list[int], idle_s: float, chain_s: float,
-                speeds: list[float], clips: list[int] | None) -> list[dict]:
+                speeds: list[float], clips: list[int] | None, chain_seeds: list[int] = (1,)) -> list[dict]:
     specs = []
     tail = c.ease_out + c.hold + EXTRA_HOLD_S
     gestures = [i for i in range(c.num_clips) if i != c.idle] if clips is None else [i for i in clips if i != c.idle]
@@ -399,8 +408,9 @@ def build_specs(c: Contract, scenarios: list[str], delays: list[int], idle_s: fl
                                       "push": (dur / 2.0, sp, dr, 0)})
     if "chain" in scenarios:
         dl = max(delays)
-        specs.append({"kind": "chain", "name": f"chain_{dl}ms", "delay_ms": dl, "plan": [], "max_s": chain_s,
-                      "stop_after_plan": False, "seed": 1})
+        for sd in chain_seeds:
+            specs.append({"kind": "chain", "name": f"chain_{dl}ms" + (f"_s{sd}" if len(chain_seeds) > 1 else ""),
+                          "delay_ms": dl, "plan": [], "max_s": chain_s, "stop_after_plan": False, "seed": sd})
     return specs
 
 
@@ -495,11 +505,16 @@ def summarize(c: Contract, results: list[dict], delays: list[int]) -> tuple[str,
         verdict["push"] = bool(need) and not any(r["fell"] for r in need)
     ch = by("chain")
     if ch:
-        r = ch[0]
-        lines.append(f"4. chain {r['max_s']:.0f} s of random clips at {r['delay_ms']} ms: "
-                     f"{'FELL at %.1f s' % r['fall_t'] if r['fell'] else 'no fall'}, {r['clips_played']} clips, "
-                     f"knee max {r['tau_knee_max']:.0f} Nm, sum tau^2 {r['tau2_per_s']:.0f} Nm^2 per s")
-        verdict["chain"] = not r["fell"]
+        for r in sorted(ch, key=lambda r: r["seed"]):
+            fell = f"FELL at {r['fall_t']:.1f} s in {r.get('fall_clip')}" if r["fell"] else "no fall"
+            lines.append(f"4. chain {r['max_s']:.0f} s of random clips at {r['delay_ms']} ms, seed {r['seed']}: "
+                         f"{fell}, {r['clips_played']} clips, knee max {r['tau_knee_max']:.0f} Nm, "
+                         f"sum tau^2 {r['tau2_per_s']:.0f} Nm^2 per s, targets past a limit {r['over_limit_steps']} steps")
+            top = sorted(r.get("over_limit_joints", {}).items(), key=lambda kv: -kv[1]["steps"])[:4]
+            if top:
+                lines.append("        past a limit: " + ", ".join(
+                    f"{k} {v['steps']} (max {v['max_rad']:.3f} rad)" for k, v in top))
+        verdict["chain"] = not any(r["fell"] for r in ch)
     head = (f"Happy MuJoCo acceptance: {len(results)} runs, fixed legs = {c.fixed_legs}; verdict "
             + ", ".join(f"{k} {'PASS' if v else 'FAIL'}" for k, v in verdict.items()))
     return "\n".join([head] + lines), verdict
@@ -517,6 +532,7 @@ def main():
     ap.add_argument("--speeds", default="0.5,0.8,1.0")
     ap.add_argument("--idle-s", type=float, default=60.0)
     ap.add_argument("--chain-s", type=float, default=600.0)
+    ap.add_argument("--chain-seeds", default="1", help="comma list: one chain run per seed")
     ap.add_argument("--only-clips", default=None, help="comma list of clip names (gesture/push); default all")
     ap.add_argument("--workers", type=int, default=0, help="0 = the CPUs this process may use")
     ap.add_argument("--out", required=True)
@@ -526,7 +542,7 @@ def main():
     delays = [int(x) for x in args.delays.split(",")]
     only = None if not args.only_clips else [c.clip_names.index(n) for n in args.only_clips.split(",")]
     specs = build_specs(c, args.scenarios.split(","), delays, args.idle_s, args.chain_s,
-                        [float(x) for x in args.speeds.split(",")], only)
+                        [float(x) for x in args.speeds.split(",")], only, [int(x) for x in args.chain_seeds.split(",")])
     workers = args.workers or len(os.sched_getaffinity(0))
     workers = max(1, min(workers, len(specs)))
     os.makedirs(args.out, exist_ok=True)

@@ -476,3 +476,26 @@ class HappyLooseRampLegsCatchSideCalmEnvCfg(HappyLooseRampLegsCatchSideEnvCfg):
         )
         r.track_arms.params["std"] = 0.15
         r.track_arms.weight = 4.0
+
+
+@configclass
+class HappyLooseRampLegsCatchSideCalmLongEnvCfg(HappyLooseRampLegsCatchSideCalmEnvCfg):
+    """Round 6 (2026-12-13), warm-started from round 5 (-Catch-Side-Calm, model_17995). Round 5 passed idle (leg 15-22
+    Nm), survived 395/396 pushes at 40 ms and passed 23-28 of 32 gestures, but all 16 MuJoCo clip chains (600 s at
+    40 ms) fell at 79-244 s: each time the left ankle-roll target sat past its joint limit for 400-1600 steps first.
+    Single gestures and idle never reach a limit; 30 s training episodes never showed the creep. Changes on top of
+    -Catch-Side-Calm:
+      - episodes 30 -> 120 s (about eight clips chained, closer to g1_ctrl's continuous run)
+      - leg targets past their joint limit cost -2 per rad (L1), off for 2 s after a push
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.episode_length_s = 120.0
+        r = self.rewards
+        r.leg_target_limit = RewTerm(
+            func=mdp.target_past_limit_unless_recovering,
+            weight=-2.0,
+            params={"window_s": r.feet_drift.params["window_s"],
+                    "asset_cfg": SceneEntityCfg("robot", joint_names=LEGS)},
+        )

@@ -117,6 +117,35 @@ def joint_torque_l2_unless_recovering(
     return torch.sum(torch.square(tau), dim=1) * (~recovery_mask(env, window_s)).float()
 
 
+# -- round 6 (2026-12-13): every round-5 MuJoCo chain (16 seeds, 600 s) fell at 79-244 s after the left ankle-roll
+# target sat past its joint limit for 400-1600 steps; single gestures and idle had none. Training episodes were 30 s,
+# so the creep never showed. The joint stop holds the robot for free in the actuator torque terms; this charges the
+# target's excess past the limit instead.
+
+
+def target_past_limit_unless_recovering(
+    env: ManagerBasedRLEnv,
+    window_s: float,
+    action_name: str = "JointPositionAction",
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Sum over the selected joints of how far the joint position target lies past the joint limit (rad, L1);
+    0 for window_s after a push (catch steps may need the stops)."""
+    term = env.action_manager.get_term(action_name)
+    asset = env.scene[asset_cfg.name]
+    lim = _t(asset.data.joint_pos_limits)  # [N, J, 2] articulation order
+    tgt = term.processed_actions  # the target before the action delay, in the term's joint order
+    if isinstance(term._joint_ids, slice):
+        full = tgt
+    else:
+        full = lim[..., 0].clone()
+        full[:, term._joint_ids] = tgt
+    t = full[:, asset_cfg.joint_ids]
+    lo, hi = lim[:, asset_cfg.joint_ids, 0], lim[:, asset_cfg.joint_ids, 1]
+    excess = torch.clamp(lo - t, min=0.0) + torch.clamp(t - hi, min=0.0)
+    return torch.sum(excess, dim=1) * (~recovery_mask(env, window_s)).float()
+
+
 def track_joint_pos_exp_unless_recovering(
     env: ManagerBasedRLEnv, std: float, window_s: float, asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")
 ) -> torch.Tensor:

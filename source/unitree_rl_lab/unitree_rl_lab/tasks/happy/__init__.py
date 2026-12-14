@@ -19,7 +19,8 @@ for _suffix, _cfg in (("Easy", "HappyEasyEnvCfg"), ("Loose", "HappyLooseEnvCfg")
                       ("Loose-Ramp-Legs-Soft", "HappyLooseRampLegsSoftEnvCfg"),
                       ("Loose-Ramp-Legs-Catch", "HappyLooseRampLegsCatchEnvCfg"),
                       ("Loose-Ramp-Legs-Catch-Side", "HappyLooseRampLegsCatchSideEnvCfg"),
-                      ("Loose-Ramp-Legs-Catch-Side-Calm", "HappyLooseRampLegsCatchSideCalmEnvCfg")):
+                      ("Loose-Ramp-Legs-Catch-Side-Calm", "HappyLooseRampLegsCatchSideCalmEnvCfg"),
+                      ("Loose-Ramp-Legs-Catch-Side-Calm-Long", "HappyLooseRampLegsCatchSideCalmLongEnvCfg")):
     gym.register(
         id=f"Unitree-G1-29dof-Happy-{_suffix}",
         entry_point="isaaclab.envs:ManagerBasedRLEnv",
