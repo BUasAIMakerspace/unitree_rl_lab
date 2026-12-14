@@ -10,7 +10,7 @@
 #include <chrono>
 #include <vector>
 
-
+void walk_reset();
 
 class State_RLBase : public FSMState
 {
@@ -54,6 +54,7 @@ public:
         }
 
         env->robot->update();
+        walk_reset();
         // Start policy thread
         policy_thread_running = true;
         policy_thread = std::thread([this]{

@@ -88,8 +88,162 @@ static std::vector<float> current_command()
     return {0.0f, 0.0f, 0.0f};
 }
 
+struct WalkRef
+{
+    // Define all variables required for stating a walking reference.
+    bool loaded = false;
+    std::vector<int> mode_clip;
+    std::vector<float> durs, speeds, stop_phases, priority, min_cmd;
+    float stand_thr = 0.1f;
+    float gait_period = 0.8f;
+    std::vector<std::vector<std::vector<float>>> clips;
+    long last_step = -1;
+    int mode = 0;
+    int last_clip = -1;
+    float accum = 0.0f;
+    float phase = 0.0f;
+    bool stopping = false;
+    float stop_t = 0.0f;
+    int still_steps = 0;
+    bool has_moved = false;
+    std::vector<float> cmd = {0.0f, 0.0f, 0.0f};
+    std::vector<float> pose;
+}
+static WalkRef walk_ref;
+static const int MODE_LUT[3][2] = {{1, 2}, {3, 4}, {5, 6}};
+
+void walk_reset()
+{
+    // Reset all walking variables.
+    walk_ref.last_step = -1;
+    walk_ref.mode = 0;
+    walk_ref.last_clip = -1;
+    walk_ref.accum = 0.0f;
+    walk_ref.phase = 0.0f;
+    walk_ref.stopping = false;
+    walk_ref.stop_t = 0.0f;
+    walk_ref.still_steps = 0;
+    walk_ref.has_moved = false;
+}
+
+static void walk_update(isaaclab::ManagerBasedRLEnv* env)
+{
+    auto & w = walk_ref
+    const long step = env->episode_length;
+    // Stop if we reach the final step.
+    if(step == w.last_step):
+        return;
+    w.last_step = step;
+
+    const float step_dt = env->step_dt;
+    const auto raw = current_command()
+    const float norm = std::sqrt(
+        raw[0]*raw[0] + raw[1]*raw[1] + raw[2]*raw[2]
+    );
+    const bool standing = norm < w.stand_thr;
+    int ax = 0;
+    float best = -1.0f;
+    for(int i=0; i<3; ++i)
+    {
+        const float s = std::fabs(raw[i]) * w.priority[i];
+        if(s>best)
+        {
+            best = s;
+            ax = i;
+        }
+    }
+    const float dom = raw[ax]
+    w.cmd = {
+        0.0f,
+        0.0f,
+        0.0f
+    };
+    w.cmd[ax] = dom;
+    const bool still = std::fabs(dom) < 0.1f;
+    w.still_steps = still ? w.still_steps + 1 : 0;
+    w.has_moved = w.has_moved || !still;
+    int mode = MODE_LUT[ax][dom < 0.0f ? 1 : 0];
+    int clip = w.mode_clip[mode];
+    bool animate = std::fabs(dom) > w.min_cmd[axis] && !standing && clip >= 0;
+
+    // Hold clip for a wind-down.
+    if(animate)
+    {
+        w.stopping = false;
+    }
+    else if(w.mode != 0 && !w.stopping)
+    {
+        mode = w.mode;
+        clip = w.last_clip;
+        animate = true;
+    }
+    else if(!animate)
+    {
+        mode = 0;
+    }
+    if(mode != w.mode)
+    {
+        w.accum = 0.0f;
+    }
+    w.mode = mode;
+    if(!animate)
+    {
+        w.accum = 0.0f;
+        w.phase = 0.0f;
+        w.pose = env->robot->data.default_joint_pos;
+        return;
+    }
+    w.last_clip = clip;
+    float ratio = 1.0f;
+    if(!w.stopping)
+    {
+        ratio = std::clamp(
+            std::fabs(dom) / std::max(
+                w.speeds[clip],
+                1e-3f
+            ),
+            0.5f,
+            1.5f
+        );
+    }
+    w.accum += dt / w.durs[clip] * ratio;
+    w.phase = std::fmod(w.accum, 1.0f);
+    const auto & c = w.clips[clip];
+    w.pose = c[(int)(w.phase * (c.size() - 1))];
+}
+
 namespace isaaclab
 {
+
+REGISTER_OBSERVATION(walking_velocity_commands)
+{
+    walk_update(env);
+    return g_walk.cmd;
+}
+
+REGISTER_OBSERVATION(motion_mode)
+{
+    walk_update(env);
+    std::vector<float> out(7, 0.0f);
+    out[g_walk.mode] = 1.0f;
+    return out;
+}
+
+REGISTER_OBSERVATION(walking_gait_phase)
+{
+    walk_update(env);
+    const float period = g_walk.gait_period;
+    float p = std::fmod(env->episode_length * env->step_dt, period) / period;
+    if(g_walk.mode != 0) p = g_walk.phase;
+    const bool still = g_walk.still_steps > 0;
+    const bool gate = g_walk.still_steps >= 50 || !g_walk.has_moved;
+    if(still && gate && !g_walk.stopping) return {0.0f, 0.0f};
+    return 
+    {
+        std::sin(2.0f * M_PI * p),
+        std::cos(2.0f * M_PI * p)
+    };
+}
 // keyboard velocity commands example
 // change "velocity_commands" observation name in policy deploy.yaml to "keyboard_velocity_commands"
 REGISTER_OBSERVATION(keyboard_velocity_commands)
@@ -100,6 +254,15 @@ REGISTER_OBSERVATION(keyboard_velocity_commands)
 // Reference pose observation registration.
 REGISTER_OBSERVATION(reference_pose)
 {
+    // Load animated walking.
+    if(g_walk.loaded)
+    {
+        walk_update(env);
+        const auto & q = env->robot->data.joint_pos;
+        std::vector<float> out(q.size());
+        for(size_t j = 0; j < out.size(); ++j) out[j] = g_walk.pose[j] - q[j];
+        return out;
+    }
     // Ensure data exist when being read.
     if(g_refclips.empty()
        || env->clip_index < 0
@@ -162,6 +325,28 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
             FSMStringMap.right.at("Passive")
         )
     );
+    if(env->cfg["walking_clips"].IsDefined())
+    {
+        auto & w = g_walk;
+        const auto y = env->cfg["walking_clips"];
+        w.mode_clip = y["mode_clip"].as<std::vector<int>>();
+        w.durs = y["clip_durations"].as<std::vector<float>>();
+        w.speeds = y["natural_speeds"].as<std::vector<float>>();
+        w.stop_phases = y["stop_phases"].as<std::vector<float>>();
+        w.priority = y["axis_priority"].as<std::vector<float>>();
+        w.min_cmd = y["anim_min_cmd"].as<std::vector<float>>();
+        w.stand_thr = y["standing_threshold"].as<float>();
+        w.gait_period = y["gait_period"].as<float>();
+        auto csv = isaaclab::load_csv(
+            (policy_dir / "params" / "walking_clips.csv").string()
+        );
+        w.clips.assign(w.durs.size(), {});
+        for(auto & row : csv)
+        {
+            w.clips[(int)std::lround(row[0])].emplace_back(row.begin() + 1, row.end());
+        }
+        w.loaded = true;
+    }
     is_episodic = env->cfg["episodic"].IsDefined();
     if(is_episodic)
     {

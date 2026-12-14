@@ -319,6 +319,7 @@ observations:
     - 1.0
     - 1.0
     - 1.0
+    - 1.0
     history_length: 5
   ease_out_phase:
     params: {}
@@ -361,16 +362,18 @@ observations:
     - 1.0
     history_length: 5
 episodic:
-  num_clips: 4
+  num_clips: 5
   clip_names:
-  - 80_25_stageii
-  - 80_36_stageii
-  - dance_arm_wave
-  - salute_military
+  - ProjectCharm_Flamboyant_Bow
+  - ProjectCharm_Flamboyant_Dance
+  - ProjectCharm_Flamboyant_ExcitedJitters
+  - ProjectCharm_Flamboyant_Laugh
+  - ProjectCharm_Flamboyant_Welcome
   clip_durations:
-  - 18.433332443237305
-  - 28.133333206176758
-  - 10.0
-  - 5.0
+  - 6.233333110809326
+  - 18.5
+  - 8.183333396911621
+  - 7.616666793823242
+  - 7.75
   ease_out_time: 1.0
   hold_time: 1.0
