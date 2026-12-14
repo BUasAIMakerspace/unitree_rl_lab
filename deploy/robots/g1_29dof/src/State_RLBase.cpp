@@ -209,7 +209,8 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
     {
         w.accum = 0.0f;
         w.phase = 0.0f;
-        w.pose = env->robot->data.default_joint_pos;
+        const auto & d0 = env->robot->data.default_joint_pos;
+        w.pose.assign(d0.data(), d0.data() + d0.size());
         return;
     }
     w.last_clip = clip;
