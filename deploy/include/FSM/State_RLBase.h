@@ -10,7 +10,7 @@
 #include <chrono>
 #include <vector>
 
-void walk_reset();
+void walk_reset(int hold);
 
 class State_RLBase : public FSMState
 {
@@ -47,14 +47,9 @@ public:
         {
             env->clip_index = requested_clip;
         }
-        // After a clip, keep gait clock for a little bit.
-        else if(recenter_next.exchange(false))
-        {
-            env->hold_clock_steps = RECENTER_STEPS;
-        }
 
         env->robot->update();
-        walk_reset();
+        walk_reset(recenter_next.exchange(false) ? RECENTER_STEPS : 0);
         // Start policy thread
         policy_thread_running = true;
         policy_thread = std::thread([this]{

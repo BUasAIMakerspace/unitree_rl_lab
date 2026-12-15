@@ -110,6 +110,7 @@ struct WalkRef
     std::vector<std::vector<std::vector<float>>> clips;
     long last_step = -1;
     int mode = 0;
+    int hold = 0;
     int last_clip = -1;
     float accum = 0.0f;
     float phase = 0.0f;
@@ -124,7 +125,7 @@ struct WalkRef
 static WalkRef walk_ref;
 static const int MODE_LUT[3][2] = {{1, 2}, {3, 4}, {5, 6}};
 
-void walk_reset()
+void walk_reset(int hold)
 {
     // Reset all walking variables.
     walk_ref.last_step = -1;
@@ -136,6 +137,7 @@ void walk_reset()
     walk_ref.stop_t = 0.0f;
     walk_ref.still_steps = 0;
     walk_ref.has_moved = false;
+    walk_ref.hold = hold;
 }
 
 static void walk_update(isaaclab::ManagerBasedRLEnv* env)
@@ -162,6 +164,15 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
     if(raw[0] == 0.0f && raw[1] == 0.0f && raw[2] == 0.0f)
     {
         raw = joystick_command(env);
+    }
+    if(std::fabs(raw[0]) + std::fabs(raw[1]) + std::fabs(raw[2]) < 0.05f && w.hold > 0)
+    {
+        raw = {0.12f, 0.0f, 0.0f};
+        w.hold--;
+    }
+    else
+    {
+        w.hold = 0;
     }
     const float norm = std::sqrt(
         raw[0]*raw[0] + raw[1]*raw[1] + raw[2]*raw[2]
@@ -281,12 +292,7 @@ REGISTER_OBSERVATION(walking_gait_phase)
     if(walk_ref.mode != 0) p = walk_ref.phase;
     const bool still = walk_ref.still_steps > 0;
     const bool gate = walk_ref.still_steps >= 50 || !walk_ref.has_moved;
-    const bool hold = env->hold_clock_steps > 0;
-    if(hold)
-    {
-        env->hold_clock_steps--;
-    }
-    if(still && gate && !walk_ref.stopping && !hold) return {0.0f, 0.0f};
+    if(still && gate && !walk_ref.stopping) return {0.0f, 0.0f};
     return
     {
         std::sin(2.0f * M_PI * p),
