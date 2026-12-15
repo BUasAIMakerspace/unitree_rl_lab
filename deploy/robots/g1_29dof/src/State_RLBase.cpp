@@ -280,14 +280,14 @@ REGISTER_OBSERVATION(walking_gait_phase)
     float p = std::fmod(env->episode_length * env->step_dt, period) / period;
     if(walk_ref.mode != 0) p = walk_ref.phase;
     const bool still = walk_ref.still_steps > 0;
+    const bool gate = walk_ref.still_steps >= 50 || !walk_ref.has_moved;
     const bool hold = env->hold_clock_steps > 0;
     if(hold)
     {
         env->hold_clock_steps--;
     }
     if(still && gate && !walk_ref.stopping && !hold) return {0.0f, 0.0f};
-    if(still && gate && !walk_ref.stopping) return {0.0f, 0.0f};
-    return 
+    return
     {
         std::sin(2.0f * M_PI * p),
         std::cos(2.0f * M_PI * p)
