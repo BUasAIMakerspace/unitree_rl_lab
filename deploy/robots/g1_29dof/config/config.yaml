@@ -66,6 +66,7 @@ FSM:
     - RB + down.on_pressed
     - RB + left.on_pressed
     - RB + right.on_pressed
+    - LB + up.on_pressed
   Animation:
     transitions:
         Passive: LT + B.on_pressed
