@@ -146,11 +146,7 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
             const auto & d0 = env->robot->data.default_joint_pos;
             w.pose.assign(d0.data(), d0.data() + d0.size());
             w.cmd = {0.0f, 0.0f, 0.0f};
-            auto raw = current_command();
-            if(raw[0] == 0.0f && raw[1] == 0.0f && raw[2] == 0.0f)
-            {
-                raw = joystick_command(env);
-            }
+            w.mode = 0;
             return;
         }
     const long step = env->episode_length;
@@ -162,7 +158,11 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
     w.last_step = step;
 
     const float step_dt = env->step_dt;
-    const auto raw = current_command();
+    auto raw = current_command();
+    if(raw[0] == 0.0f && raw[1] == 0.0f && raw[2] == 0.0f)
+    {
+        raw = joystick_command(env);
+    }
     const float norm = std::sqrt(
         raw[0]*raw[0] + raw[1]*raw[1] + raw[2]*raw[2]
     );
@@ -261,6 +261,7 @@ namespace isaaclab
 REGISTER_OBSERVATION(walking_velocity_commands)
 {
     walk_update(env);
+    env->still_steps = walk_ref.still_steps;
     return walk_ref.cmd;
 }
 
