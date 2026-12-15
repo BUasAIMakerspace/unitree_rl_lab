@@ -353,25 +353,46 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
             FSMStringMap.right.at("Passive")
         )
     );
-    if(env->cfg["walking_clips"].IsDefined())
+    const auto pdir = policy_dir / "params";
+    if(std::filesystem::exists(pdir / "walking_meta.csv"))
     {
         auto & w = walk_ref;
-        const auto y = env->cfg["walking_clips"];
-        w.mode_clip = y["mode_clip"].as<std::vector<int>>();
-        w.durs = y["clip_durations"].as<std::vector<float>>();
-        w.speeds = y["natural_speeds"].as<std::vector<float>>();
-        w.stop_phases = y["stop_phases"].as<std::vector<float>>();
-        w.priority = y["axis_priority"].as<std::vector<float>>();
-        w.min_cmd = y["anim_min_cmd"].as<std::vector<float>>();
-        w.stand_thr = y["standing_threshold"].as<float>();
-        w.gait_period = y["gait_period"].as<float>();
-        auto csv = isaaclab::load_csv(
-            (policy_dir / "params" / "walking_clips.csv").string()
-        );
+        auto meta = isaaclab::load_csv((pdir / "walking_meta.csv").string());
+        w.mode_clip.assign(meta[0].begin(), meta[0].end());
+        w.durs = meta[1];
+        w.speeds = meta[2];
+        w.priority = meta[3];
+        w.min_cmd = meta[4];
+        w.stand_thr = meta[5][0];
+        w.gait_period = env->cfg["observations"]["gait_phase"]["params"]["period"].as<float>();
+        auto csv = isaaclab::load_csv((pdir / "walking_clips.csv").string());
         w.clips.assign(w.durs.size(), {});
         for(auto & row : csv)
         {
             w.clips[(int)std::lround(row[0])].emplace_back(row.begin() + 1, row.end());
+        }
+        const auto & d0 = env->robot->data.default_joint_pos;
+        const int legs[12] = {0, 1, 3, 4, 6, 7, 9, 10, 13, 14, 17, 18};
+        w.stop_phases.clear();
+        for(auto & c : w.clips)
+        {
+            int best = 0;
+            float best_d = 1e9f;
+            for(size_t t = 0; t < c.size(); t++)
+            {
+                float s = 0.0f;
+                for(int j : legs)
+                {
+                    float e = c[t][j] - d0[j];
+                    s += e * e;
+                }
+                if(s < best_d)
+                {
+                    best_d = s;
+                    best = (int)t;
+                }
+            }
+            w.stop_phases.push_back(best / (float)(c.size() - 1));
         }
         w.loaded = true;
     }
