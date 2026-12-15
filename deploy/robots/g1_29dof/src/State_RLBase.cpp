@@ -88,6 +88,17 @@ static std::vector<float> current_command()
     return {0.0f, 0.0f, 0.0f};
 }
 
+static std::vector<float> joystick_command(isaaclab::ManagerBasedRLEnv* env)
+{
+    auto & js = env->robot->data.joystick;
+    auto r = env->cfg["commands"]["base_velocity"]["ranges"];
+    std::vector<float> c(3);
+    c[0] = std::clamp(js->ly(), r["lin_vel_x"][0].as<float>(), r["lin_vel_x"][1].as<float>());
+    c[1] = std::clamp(-js->lx(), r["lin_vel_y"][0].as<float>(), r["lin_vel_y"][1].as<float>());
+    c[2] = std::clamp(-js->rx(), r["ang_vel_z"][0].as<float>(), r["ang_vel_z"][1].as<float>());
+    return c;
+}
+
 struct WalkRef
 {
     // Define all variables required for stating a walking reference.
@@ -135,7 +146,11 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
             const auto & d0 = env->robot->data.default_joint_pos;
             w.pose.assign(d0.data(), d0.data() + d0.size());
             w.cmd = {0.0f, 0.0f, 0.0f};
-            w.mode = 0;
+            auto raw = current_command();
+            if(raw[0] == 0.0f && raw[1] == 0.0f && raw[2] == 0.0f)
+            {
+                raw = joystick_command(env);
+            }
             return;
         }
     const long step = env->episode_length;
@@ -283,7 +298,7 @@ REGISTER_OBSERVATION(keyboard_velocity_commands)
 REGISTER_OBSERVATION(reference_pose)
 {
     // Load animated walking.
-    if(walk_ref.loaded)
+    if(!env->cfg["episodic"].IsDefined())
     {
         walk_update(env);
         const auto & q = env->robot->data.joint_pos;
@@ -341,8 +356,27 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
     auto cfg = param::config["FSM"][state_string];
     auto policy_dir = param::parser_policy_dir(cfg["policy_dir"].as<std::string>());
 
+    YAML::Node deploy = YAML::LoadFile(policy_dir / "params" / "deploy.yaml");
+    if(std::filesystem::exists(policy_dir / "params" / "walking_meta.csv"))
+    {
+        YAML::Node obs;
+        for(auto it : deploy["observations"])
+        {
+            std::string k = it.first.as<std::string>();
+            if(k == "velocity_commands")
+            {
+                k = "walking_velocity_commands";
+            }
+            if(k == "gait_phase")
+            {
+                k = "walking_gait_phase";
+            }
+            obs[k] = it.second;
+        }
+        deploy["observations"] = obs;
+    }
     env = std::make_unique<isaaclab::ManagerBasedRLEnv>(
-        YAML::LoadFile(policy_dir / "params" / "deploy.yaml"),
+        deploy,
         std::make_shared<unitree::BaseArticulation<LowState_t::SharedPtr>>(FSMState::lowstate)
     );
     env->alg = std::make_unique<isaaclab::OrtRunner>(policy_dir / "exported" / "policy.onnx");
@@ -364,7 +398,7 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
         w.priority = meta[3];
         w.min_cmd = meta[4];
         w.stand_thr = meta[5][0];
-        w.gait_period = env->cfg["observations"]["gait_phase"]["params"]["period"].as<float>();
+        w.gait_period = env->cfg["observations"]["walking_gait_phase"]["params"]["period"].as<float>();
         auto csv = isaaclab::load_csv((pdir / "walking_clips.csv").string());
         w.clips.assign(w.durs.size(), {});
         for(auto & row : csv)
