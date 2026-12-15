@@ -222,6 +222,7 @@ static void walk_update(isaaclab::ManagerBasedRLEnv* env)
         if(std::fabs(d) < 0.03f || w.stop_t > 2.0f)
         {
             w.stopping = false;
+            w.hold = 20;
         }
     }
     if(w.stopping)
